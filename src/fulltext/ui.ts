@@ -262,7 +262,7 @@ async function openFulltext(pdf: Zotero.Item): Promise<boolean> {
         text: getString("fulltext-partial", { args: { count: missing } }),
         progress: 100,
       });
-      popup.startCloseTimer(8000);
+      setTimeout(() => popup.close(), confirmationDurationMs);
     } else if (queuedPdfs.size === 1) {
       popup.changeLine({
         idx: 1,
@@ -281,7 +281,7 @@ async function openFulltext(pdf: Zotero.Item): Promise<boolean> {
       text: modelErrorMessage(error),
       progress: 100,
     });
-    popup.startCloseTimer(8000);
+    setTimeout(() => popup.close(), confirmationDurationMs);
   } finally {
     if (activeProgress === popup) activeProgress = undefined;
   }

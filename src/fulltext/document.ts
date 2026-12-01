@@ -233,7 +233,7 @@ export function restoreTranslation(
 ): string {
   const text = result.trim();
   if (!text) throw new TranslationValidationError("译文为空");
-  const expectedText = /[a-z]{2}|\p{Script=Han}/u.test(
+  const expectedText = /[a-z]{2}|\p{Script=Han}/iu.test(
     unit.text.replace(markerPattern, ""),
   );
   const seen = new Set<number>();
@@ -325,7 +325,7 @@ export function renderFulltext(
             markerPattern,
             (_match, digit) => unit.protectedParts[Number(digit)],
           );
-          return "【未翻译】" + original;
+          return original;
         })
         .join(" ");
       translated[inline.index] = {

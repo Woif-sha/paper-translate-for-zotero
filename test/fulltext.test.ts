@@ -425,8 +425,43 @@ test("continues after invalid translation and renders missing text for retry", a
     model: "Test",
     assets: new Map(),
   });
-  assert.match(html, /【未翻译】First paragraph\./u);
+  assert.match(html, /First paragraph\./u);
+  assert.doesNotMatch(html, /【未翻译】/u);
   assert.match(html, /第二段。/u);
+});
+
+test("retries cached untranslated uppercase headings", async () => {
+  const units = parseFulltext(
+    "## 5.1 BASELINES\n\n## 5.2 ROBERTA BASE/LARGE",
+  ).units;
+  const checkpoint = Object.fromEntries(
+    units.map((unit) => [unit.id, unit.text]),
+  );
+  let requested = 0;
+  const result = await translateFulltextUnits({
+    units,
+    checkpoint,
+    model: {} as RuntimeModel,
+    signal: new AbortController().signal,
+    progress() {},
+    async save() {},
+    async request({ prompt }) {
+      const batch = JSON.parse(prompt.slice(prompt.indexOf("\n") + 1));
+      requested += batch.length;
+      return {
+        text: JSON.stringify(
+          batch.map(({ id, text }: { id: string; text: string }) => ({
+            id,
+            text: "译文 " + (text.match(/⟦PT:\d+⟧/gu) ?? []).join(" "),
+          })),
+        ),
+        webSearchCalls: 0,
+        urlCitations: [],
+      };
+    },
+  });
+  assert.equal(requested, 2);
+  assert.equal(result.size, 2);
 });
 
 test("rebuilds a translation around intact source literals when a model drops markers", async () => {
@@ -960,11 +995,14 @@ test("validated source to Zotero attachment, pause/resume and cache reuse", asyn
         changeHeadline(text: string) {
           headings.push(text);
         }
-        changeLine() {}
-        close() {}
-        startCloseTimer() {
-          if (this.title === fourth.getDisplayTitle()) resolve();
+        changeLine(options: { type?: string }) {
+          if (
+            this.title === fourth.getDisplayTitle() &&
+            options.type === "fail"
+          )
+            resolve();
         }
+        close() {}
       };
     });
     const enqueue = (...selected: (typeof pdf)[]) =>
