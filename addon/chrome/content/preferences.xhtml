@@ -85,6 +85,31 @@
         disabled="disabled"
         tabindex="-1"
       ></html:input>
+      <label><html:h2 data-l10n-id="pref-fulltext"></html:h2></label>
+      <html:label
+        data-l10n-id="pref-fulltext-qps"
+        for="__addonRef__-fulltextQps"
+      ></html:label>
+      <html:input
+        id="__addonRef__-fulltextQps"
+        type="number"
+        style="text-align: left"
+        min="1"
+        max="100"
+        step="1"
+      ></html:input>
+      <html:label
+        data-l10n-id="pref-fulltext-concurrency"
+        for="__addonRef__-fulltextConcurrency"
+      ></html:label>
+      <html:input
+        id="__addonRef__-fulltextConcurrency"
+        type="number"
+        style="text-align: left"
+        min="0"
+        max="100"
+        step="1"
+      ></html:input>
     </groupbox>
   </vbox>
 </vbox>

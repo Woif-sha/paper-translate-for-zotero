@@ -3,7 +3,10 @@ import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { readFile } from "node:fs/promises";
 import { JSDOM } from "jsdom";
-import { registerPrefsScripts } from "../src/modules/preferenceWindow";
+import {
+  registerPrefsScripts,
+  unregisterPrefsWindow,
+} from "../src/modules/preferenceWindow";
 import { createModelSelectionActions } from "../src/models/selection";
 import {
   getModelProviderConfiguration,
@@ -70,6 +73,57 @@ async function setup() {
   });
   return { template, actions };
 }
+
+test("full-text settings follow target language and have translations in preference resources", async () => {
+  const { template, actions } = await setup();
+  const dom = new JSDOM(template);
+  try {
+    const selectors = [
+      "#papertranslateforzotero-targetLanguage",
+      '[data-l10n-id="pref-fulltext"]',
+      '[data-l10n-id="pref-fulltext-qps"]',
+      "#papertranslateforzotero-fulltextQps",
+      '[data-l10n-id="pref-fulltext-concurrency"]',
+      "#papertranslateforzotero-fulltextConcurrency",
+    ];
+    const elements = selectors.map((selector) => {
+      const element = dom.window.document.querySelector(selector);
+      assert.ok(element);
+      return element;
+    });
+    for (let index = 1; index < elements.length; index++) {
+      assert.ok(
+        elements[index - 1].compareDocumentPosition(elements[index]) & 4,
+      );
+    }
+    registerPrefsScripts(dom.window as unknown as Window, actions);
+    for (const selector of [
+      "#papertranslateforzotero-fulltextQps",
+      "#papertranslateforzotero-fulltextConcurrency",
+    ]) {
+      const input =
+        dom.window.document.querySelector<HTMLInputElement>(selector)!;
+      assert.equal(input.value, "5");
+      assert.equal(input.style.textAlign, "left");
+    }
+    for (const locale of ["zh-CN", "en-US"]) {
+      const resource = await readFile(
+        new URL(`../addon/locale/${locale}/preferences.ftl`, import.meta.url),
+        "utf8",
+      );
+      for (const key of [
+        "pref-fulltext",
+        "pref-fulltext-qps",
+        "pref-fulltext-concurrency",
+      ]) {
+        assert.match(resource, new RegExp("^" + key + " = .+", "mu"));
+      }
+    }
+  } finally {
+    unregisterPrefsWindow();
+    dom.window.close();
+  }
+});
 
 for (const field of ["api-key", "api-base", "model"] as const) {
   for (const outcome of ["success", "failure"] as const) {

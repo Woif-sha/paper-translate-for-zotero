@@ -130,6 +130,7 @@ export function registerPrefsScripts(
     }
   };
   bindSourceLanguage(doc);
+  bindFulltextConcurrency(doc);
   bindPreferenceTabs(doc, view.tab, (tab) => {
     view.tab = tab;
     memory.tab = tab;
@@ -903,6 +904,47 @@ async function testDraftModel(
       button.disabled = false;
     }
   }
+}
+
+function bindFulltextConcurrency(doc: Document): void {
+  const qpsField = requiredElement<HTMLInputElement>(
+    doc,
+    `${config.addonRef}-fulltextQps`,
+  );
+  const qps = Number(getPref("fulltext.qps"));
+  qpsField.value = String(
+    Number.isInteger(qps) && qps >= 1 && qps <= 100 ? qps : 5,
+  );
+  qpsField.addEventListener("change", () => {
+    const value = qpsField.valueAsNumber;
+    if (!Number.isInteger(value) || value < 1 || value > 100) {
+      const saved = Number(getPref("fulltext.qps"));
+      qpsField.value = String(
+        Number.isInteger(saved) && saved >= 1 && saved <= 100 ? saved : 5,
+      );
+      return;
+    }
+    setPref("fulltext.qps", value);
+  });
+  const field = requiredElement<HTMLInputElement>(
+    doc,
+    `${config.addonRef}-fulltextConcurrency`,
+  );
+  const stored = Number(getPref("fulltext.concurrency"));
+  field.value = String(
+    Number.isInteger(stored) && stored >= 0 && stored <= 100 ? stored : 5,
+  );
+  field.addEventListener("change", () => {
+    const value = field.valueAsNumber;
+    if (!Number.isInteger(value) || value < 0 || value > 100) {
+      const saved = Number(getPref("fulltext.concurrency"));
+      field.value = String(
+        Number.isInteger(saved) && saved >= 0 && saved <= 100 ? saved : 5,
+      );
+      return;
+    }
+    setPref("fulltext.concurrency", value);
+  });
 }
 
 function bindSourceLanguage(doc: Document): void {

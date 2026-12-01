@@ -318,6 +318,148 @@ test("damaged structured response falls back and persists successful individual 
   assert.deepEqual(checkpointSizes, [1, 2]);
 });
 
+test("translates batches concurrently and serializes checkpoint writes", async () => {
+  const units = parseFulltext(
+    Array.from({ length: 18 }, (_, index) => "Paragraph " + index + ".").join(
+      "\n\n",
+    ),
+  ).units;
+  let activeRequests = 0;
+  let peakRequests = 0;
+  let activeWrites = 0;
+  const saved: number[] = [];
+  const results = await translateFulltextUnits({
+    units,
+    checkpoint: {},
+    concurrency: 3,
+    model: {} as RuntimeModel,
+    signal: new AbortController().signal,
+    progress() {},
+    async save(rows) {
+      activeWrites++;
+      assert.equal(activeWrites, 1);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      saved.push(rows.size);
+      activeWrites--;
+    },
+    async request({ prompt }) {
+      activeRequests++;
+      peakRequests = Math.max(peakRequests, activeRequests);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      activeRequests--;
+      const batch = JSON.parse(prompt.slice(prompt.indexOf("\n") + 1));
+      return {
+        text: JSON.stringify(
+          batch.map(({ id, text }: { id: string; text: string }) => ({
+            id,
+            text: simulatedTranslation(text),
+          })),
+        ),
+        webSearchCalls: 0,
+        urlCitations: [],
+      };
+    },
+  });
+  assert.equal(peakRequests, 3);
+  assert.equal(results.size, 18);
+  assert.deepEqual(saved, [6, 12, 18]);
+});
+
+test("QPS spaces concurrent requests and zero workers follows QPS", async () => {
+  const units = parseFulltext(
+    Array.from({ length: 18 }, (_, index) => "Paragraph " + index + ".").join(
+      "\n\n",
+    ),
+  ).units;
+  const starts: number[] = [];
+  let active = 0;
+  let peak = 0;
+  const performanceDescriptor = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "performance",
+  );
+  Object.defineProperty(globalThis, "performance", {
+    value: undefined,
+    configurable: true,
+  });
+  try {
+    await translateFulltextUnits({
+      units,
+      checkpoint: {},
+      concurrency: 0,
+      qps: 10,
+      model: {} as RuntimeModel,
+      signal: new AbortController().signal,
+      progress() {},
+      async save() {},
+      async request({ prompt }) {
+        starts.push(Date.now());
+        active++;
+        peak = Math.max(peak, active);
+        await new Promise((resolve) => setTimeout(resolve, 130));
+        active--;
+        const batch = JSON.parse(prompt.slice(prompt.indexOf("\n") + 1));
+        return {
+          text: JSON.stringify(
+            batch.map(({ id, text }: { id: string; text: string }) => ({
+              id,
+              text: simulatedTranslation(text),
+            })),
+          ),
+          webSearchCalls: 0,
+          urlCitations: [],
+        };
+      },
+    });
+  } finally {
+    if (performanceDescriptor)
+      Object.defineProperty(globalThis, "performance", performanceDescriptor);
+  }
+  assert.equal(starts.length, 3);
+  assert.ok(starts[1] - starts[0] >= 90);
+  assert.ok(starts[2] - starts[1] >= 90);
+  assert.ok(peak >= 2);
+});
+
+test("pause aborts all concurrent batches and leaves completed checkpoints reusable", async () => {
+  const units = parseFulltext(
+    Array.from({ length: 18 }, (_, index) => "Paragraph " + index + ".").join(
+      "\n\n",
+    ),
+  ).units;
+  const controller = new AbortController();
+  let started = 0;
+  let cancelled = 0;
+  const result = translateFulltextUnits({
+    units,
+    checkpoint: {},
+    concurrency: 3,
+    model: {} as RuntimeModel,
+    signal: controller.signal,
+    progress() {},
+    async save() {
+      assert.fail("Cancelled batches must not be saved");
+    },
+    async request({ signal }) {
+      started++;
+      return await new Promise((_resolve, reject) => {
+        signal!.addEventListener(
+          "abort",
+          () => {
+            cancelled++;
+            reject(signal!.reason);
+          },
+          { once: true },
+        );
+        if (started === 3) controller.abort(new Error("paused"));
+      });
+    },
+  });
+  await assert.rejects(result, /paused/u);
+  assert.equal(started, 3);
+  assert.equal(cancelled, 3);
+});
+
 test("checkpoints valid batch entries and retries only the failed prose with plain text", async () => {
   const units = parseFulltext("A beam bends.\n\nA plate twists.").units;
   const [beam, plate] = units;
@@ -842,6 +984,10 @@ test("validated source to Zotero attachment, pause/resume and cache reuse", asyn
         },
       ],
       "m",
+    );
+    prefs.set(
+      "extensions.zotero.PaperTranslateForZotero.fulltext.concurrency",
+      1,
     );
     await assert.rejects(readValidatedMineruSource(10), /attachmentKey/u);
     await writeFile(provenancePath, JSON.stringify(provenance));

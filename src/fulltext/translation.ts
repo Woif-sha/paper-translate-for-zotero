@@ -14,6 +14,7 @@ const INSTRUCTIONS = [
 
 export const FULLTEXT_PROMPT_VERSION = 1;
 type Results = Map<string, string>;
+let lastRequestTime = 0;
 
 export async function translateFulltextUnits(options: {
   units: TranslationUnit[];
@@ -22,6 +23,8 @@ export async function translateFulltextUnits(options: {
   progress(done: number, total: number): void;
   model: RuntimeModel;
   signal: AbortSignal;
+  concurrency?: number;
+  qps?: number;
   request?: typeof runModelRequest;
 }): Promise<Results> {
   const {
@@ -31,7 +34,7 @@ export async function translateFulltextUnits(options: {
     progress,
     model,
     signal,
-    request = runModelRequest,
+    request: rawRequest = runModelRequest,
   } = options;
   const completed: Results = new Map();
   for (const unit of units) {
@@ -45,39 +48,92 @@ export async function translateFulltextUnits(options: {
     }
   }
   progress(completed.size, units.length);
-  for (const batch of planBatches(
-    units.filter((unit) => !completed.has(unit.id)),
-  )) {
-    signal.throwIfAborted();
-    const json = JSON.stringify(batch.map(({ id, text }) => ({ id, text })));
-    const output = await send(
-      'Return only a JSON array of objects with exactly the input ids and translated "text" values. Input:\n' +
-        json,
-      model,
-      signal,
-      request,
-    );
-    const translated = decodeBatch(batch, output);
-    if (translated.size) await checkpointResults(translated);
-    for (const unit of batch) {
-      if (translated.has(unit.id)) continue;
-      let reply: string;
-      try {
-        reply = await translateSingle(unit, model, signal, request);
-      } catch (error) {
-        if (!(error instanceof TranslationValidationError)) throw error;
-        continue;
+  const batches = planBatches(units.filter((unit) => !completed.has(unit.id)));
+  const controller = new AbortController();
+  const abort = () => controller.abort(signal.reason);
+  if (signal.aborted) abort();
+  else signal.addEventListener("abort", abort, { once: true });
+  const jobSignal = controller.signal;
+  const qps = options.qps;
+  const interval =
+    qps !== undefined && Number.isInteger(qps) && qps >= 1 && qps <= 100
+      ? 1000 / qps
+      : 0;
+  let requestQueue = Promise.resolve();
+  const request: typeof runModelRequest = async (input, selectedModel) => {
+    const slot = requestQueue.then(async () => {
+      jobSignal.throwIfAborted();
+      const remaining = lastRequestTime + interval - Date.now();
+      if (interval && remaining > 0) await retryDelay(remaining, jobSignal);
+      jobSignal.throwIfAborted();
+      if (interval) lastRequestTime = Date.now();
+    });
+    requestQueue = slot.catch(() => {});
+    await slot;
+    return rawRequest(input, selectedModel);
+  };
+  const requested =
+    options.concurrency === 0 ? (qps ?? 5) : (options.concurrency ?? 1);
+  const concurrency = Number.isInteger(requested)
+    ? Math.max(1, Math.min(100, requested))
+    : 1;
+  let nextBatch = 0;
+  let saveQueue = Promise.resolve();
+  async function runWorker() {
+    while (nextBatch < batches.length) {
+      jobSignal.throwIfAborted();
+      const batch = batches[nextBatch++];
+      const json = JSON.stringify(batch.map(({ id, text }) => ({ id, text })));
+      const output = await send(
+        'Return only a JSON array of objects with exactly the input ids and translated "text" values. Input:\n' +
+          json,
+        model,
+        jobSignal,
+        request,
+      );
+      const translated = decodeBatch(batch, output);
+      if (translated.size) await checkpointResults(translated);
+      for (const unit of batch) {
+        if (translated.has(unit.id)) continue;
+        let reply: string;
+        try {
+          reply = await translateSingle(unit, model, jobSignal, request);
+        } catch (error) {
+          if (!(error instanceof TranslationValidationError)) throw error;
+          continue;
+        }
+        await checkpointResults(new Map([[unit.id, reply]]));
       }
-      await checkpointResults(new Map([[unit.id, reply]]));
     }
+  }
+  try {
+    const workers = Array.from(
+      { length: Math.min(concurrency, batches.length) },
+      () =>
+        runWorker().catch((error) => {
+          controller.abort(error);
+          throw error;
+        }),
+    );
+    const outcomes = await Promise.allSettled(workers);
+    const failure = outcomes.find((outcome) => outcome.status === "rejected");
+    if (failure?.status === "rejected")
+      throw jobSignal.reason ?? failure.reason;
+    jobSignal.throwIfAborted();
+  } finally {
+    signal.removeEventListener("abort", abort);
   }
   return completed;
 
   async function checkpointResults(results: Results) {
-    signal.throwIfAborted();
-    for (const [id, text] of results) completed.set(id, text);
-    await save(completed);
-    progress(completed.size, units.length);
+    const operation = saveQueue.then(async () => {
+      jobSignal.throwIfAborted();
+      for (const [id, text] of results) completed.set(id, text);
+      await save(completed);
+      progress(completed.size, units.length);
+    });
+    saveQueue = operation;
+    await operation;
   }
 }
 

@@ -4,6 +4,7 @@ import {
   withFulltextPaperDirectory,
 } from "../context/runtime";
 import { getActiveModelSnapshot } from "../models/runtime";
+import { getPref } from "../utils/prefs";
 import {
   createDefaultMineruImageFileAccess,
   sha256Hex,
@@ -117,11 +118,21 @@ async function runFulltext(
     loadCheckpoints(paperDir, filename),
   );
   signal.throwIfAborted();
+  const qpsPref = Number(getPref("fulltext.qps") ?? 5);
+  const concurrencyPref = Number(getPref("fulltext.concurrency") ?? 5);
   const translations = await translateFulltextUnits({
     units: document.units,
     checkpoint: checkpoints[fingerprintHash] ?? {},
     model,
     signal,
+    concurrency:
+      Number.isInteger(concurrencyPref) &&
+      concurrencyPref >= 0 &&
+      concurrencyPref <= 100
+        ? concurrencyPref
+        : 5,
+    qps:
+      Number.isInteger(qpsPref) && qpsPref >= 1 && qpsPref <= 100 ? qpsPref : 5,
     progress: (done, total) =>
       progress({ phase: "translating", model: model.label, done, total }),
     async save(results) {
