@@ -376,20 +376,57 @@ test("uses simpler markers when a model drops the original notation", async () =
     "梁承受 2 MPa 的压力。",
   );
   assert.equal(replies.length, 0);
-  await assert.rejects(
-    translateFulltextUnits({
-      units: [unit],
-      checkpoint: {},
-      model: {} as RuntimeModel,
-      signal: new AbortController().signal,
-      async save() {},
-      progress() {},
-      async request() {
-        return { text: "No translation.", webSearchCalls: 0, urlCitations: [] };
-      },
-    }),
-    new RegExp("段落 " + unit.id + "：模型遗漏或改写"),
+  assert.equal(
+    (
+      await translateFulltextUnits({
+        units: [unit],
+        checkpoint: {},
+        model: {} as RuntimeModel,
+        signal: new AbortController().signal,
+        async save() {},
+        progress() {},
+        async request() {
+          return {
+            text: "No translation.",
+            webSearchCalls: 0,
+            urlCitations: [],
+          };
+        },
+      })
+    ).size,
+    0,
   );
+});
+
+test("continues after invalid translation and renders missing text for retry", async () => {
+  const document = parseFulltext("First paragraph.\n\nSecond paragraph.");
+  const [first, second] = document.units;
+  const result = await translateFulltextUnits({
+    units: document.units,
+    checkpoint: {},
+    model: {} as RuntimeModel,
+    signal: new AbortController().signal,
+    progress() {},
+    async save() {},
+    async request({ prompt }) {
+      const text = prompt.startsWith("Return only a JSON array")
+        ? JSON.stringify([
+            { id: first.id, text: "First paragraph." },
+            { id: second.id, text: "第二段。" },
+          ])
+        : "First paragraph.";
+      return { text, webSearchCalls: 0, urlCitations: [] };
+    },
+  });
+  assert.equal(result.has(first.id), false);
+  assert.equal(result.get(second.id), "第二段。");
+  const html = renderFulltext(document, result, {
+    title: "Test",
+    model: "Test",
+    assets: new Map(),
+  });
+  assert.match(html, /【未翻译】First paragraph\./u);
+  assert.match(html, /第二段。/u);
 });
 
 test("rebuilds a translation around intact source literals when a model drops markers", async () => {

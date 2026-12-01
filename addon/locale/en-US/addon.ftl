@@ -129,5 +129,6 @@ fulltext-progress = Translated { $done } of { $total } blocks
 fulltext-queued = Papers added to the translation queue: { $count }
 fulltext-output = Creating the bilingual HTML attachment
 fulltext-complete = Bilingual HTML added to the Zotero item
+fulltext-partial = HTML saved with { $count } untranslated blocks. Run again to retry.
 fulltext-source-pdf = Run full-paper translation on a PDF attachment that has a parent item.
 fulltext-multiple-pdfs = This item has multiple PDFs. Right-click the PDF attachment you want to translate.

@@ -129,5 +129,6 @@ fulltext-progress = 已翻译 { $done } / { $total } 段
 fulltext-queued = 已将 { $count } 篇文献加入全文翻译队列
 fulltext-output = 正在生成双语 HTML 附件
 fulltext-complete = 双语 HTML 已添加到 Zotero 条目
+fulltext-partial = 已生成 HTML，有 { $count } 段未译出并保留原文，可重新运行补译。
 fulltext-source-pdf = 请在有父文献的 PDF 附件上运行全文翻译。
 fulltext-multiple-pdfs = 该文献有多个 PDF。请右键选择要翻译的 PDF 附件。

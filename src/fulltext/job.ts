@@ -137,7 +137,12 @@ async function runFulltext(
       });
     },
   });
-  progress({ phase: "output", model: model.label });
+  progress({
+    phase: "output",
+    model: model.label,
+    done: translations.size,
+    total: document.units.length,
+  });
   const figureMetadata = await readFulltextFigureMetadata(
     source.mineruCacheDir,
   );

@@ -61,7 +61,13 @@ export async function translateFulltextUnits(options: {
     if (translated.size) await checkpointResults(translated);
     for (const unit of batch) {
       if (translated.has(unit.id)) continue;
-      const reply = await translateSingle(unit, model, signal, request);
+      let reply: string;
+      try {
+        reply = await translateSingle(unit, model, signal, request);
+      } catch (error) {
+        if (!(error instanceof TranslationValidationError)) throw error;
+        continue;
+      }
       await checkpointResults(new Map([[unit.id, reply]]));
     }
   }
@@ -116,7 +122,7 @@ async function translateSingle(
     }
   }
   const reason = failure instanceof Error ? failure.message : String(failure);
-  throw new Error(
+  throw new TranslationValidationError(
     "段落 " + unit.id + "：" + reason + "。重新运行可从已完成段落继续",
     { cause: failure },
   );

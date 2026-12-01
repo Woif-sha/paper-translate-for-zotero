@@ -232,8 +232,7 @@ export function restoreTranslation(
   result: string,
 ): string {
   const text = result.trim();
-  if (!text || text.length > 6000)
-    throw new TranslationValidationError("译文为空或超过单段长度限制");
+  if (!text) throw new TranslationValidationError("译文为空");
   const expectedText = /[a-z]{2}|\p{Script=Han}/u.test(
     unit.text.replace(markerPattern, ""),
   );
@@ -319,7 +318,15 @@ export function renderFulltext(
     for (const inline of block.translations) {
       const token = translated[inline.index];
       const content = inline.units
-        .map((unit) => restoreTranslation(unit, results.get(unit.id) ?? ""))
+        .map((unit) => {
+          const result = results.get(unit.id);
+          if (result !== undefined) return restoreTranslation(unit, result);
+          const original = unit.text.replace(
+            markerPattern,
+            (_match, digit) => unit.protectedParts[Number(digit)],
+          );
+          return "【未翻译】" + original;
+        })
         .join(" ");
       translated[inline.index] = {
         ...token,

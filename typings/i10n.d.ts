@@ -7,6 +7,7 @@ export type FluentMessageId =
   | 'fulltext-menu'
   | 'fulltext-multiple-pdfs'
   | 'fulltext-output'
+  | 'fulltext-partial'
   | 'fulltext-pause'
   | 'fulltext-paused'
   | 'fulltext-progress'
