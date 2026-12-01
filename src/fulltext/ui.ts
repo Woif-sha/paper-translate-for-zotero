@@ -1,6 +1,7 @@
 import { config } from "../../package.json";
 import { getLocaleID, getString } from "../utils/locale";
 import { modelErrorMessage } from "../models/runtime";
+import { readValidatedMineruSource } from "../context/runtime";
 import {
   isFulltextRunning,
   pauseFulltext,
@@ -48,9 +49,12 @@ export function registerFulltextUI(): void {
               );
             },
             onCommand(_event, context) {
-              showErrors(() =>
-                enqueuePdfs((context.items ?? []).map(resolvePdf)),
-              );
+              showErrors(() => {
+                const resolved = (context.items ?? []).map(resolvePdf);
+                if (resolved.every((item) => !(item instanceof Promise)))
+                  return enqueuePdfs(resolved as Zotero.Item[]);
+                return Promise.all(resolved).then(enqueuePdfs);
+              });
             },
           },
           {
@@ -92,13 +96,8 @@ export async function unregisterFulltextUI(): Promise<void> {
 }
 
 function canQueueSelection(item: Zotero.Item): boolean {
-  try {
-    const pdf = resolvePdf(item);
-    return canQueuePdf(pdf.id);
-  } catch {
-    // The command reports why an item cannot be resolved to a single PDF.
-    return true;
-  }
+  if (item.isPDFAttachment()) return canQueuePdf(item.id);
+  return true;
 }
 
 function canQueuePdf(id: number): boolean {
@@ -168,17 +167,23 @@ function pauseTranslation(): void {
   setTimeout(() => popup.close(), confirmationDurationMs);
 }
 
-function resolvePdf(item: Zotero.Item): Zotero.Item {
+function resolvePdf(item: Zotero.Item): Zotero.Item | Promise<Zotero.Item> {
   if (item.isPDFAttachment() && item.parentItemID) return item;
   if (!item.isRegularItem()) throw new Error(getString("fulltext-source-pdf"));
   const pdfs = Zotero.Items.get(item.getAttachments()).filter(
     (child) => !child.deleted && child.isPDFAttachment(),
   );
-  if (pdfs.length !== 1)
-    throw new Error(
-      getString(pdfs.length ? "fulltext-multiple-pdfs" : "fulltext-source-pdf"),
+  if (pdfs.length === 1) return pdfs[0];
+  if (!pdfs.length) throw new Error(getString("fulltext-source-pdf"));
+  return Promise.allSettled(
+    pdfs.map((pdf) => readValidatedMineruSource(pdf.id)),
+  ).then((sources) => {
+    const matches = pdfs.filter(
+      (_pdf, index) => sources[index].status === "fulfilled",
     );
-  return pdfs[0];
+    if (matches.length === 1) return matches[0];
+    throw new Error(getString("fulltext-multiple-pdfs"));
+  });
 }
 
 const onRenderToolbar: _ZoteroTypes.Reader.EventHandler<"renderToolbar"> = ({
@@ -289,11 +294,15 @@ async function openFulltext(pdf: Zotero.Item): Promise<boolean> {
 }
 
 function showErrors(action: () => Promise<void>): void {
-  void action().catch((error) =>
+  const report = (error: unknown) =>
     Zotero.alert(
       Zotero.getMainWindow(),
       getString("fulltext-start"),
       modelErrorMessage(error),
-    ),
-  );
+    );
+  try {
+    void action().catch(report);
+  } catch (error) {
+    report(error);
+  }
 }

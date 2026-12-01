@@ -629,6 +629,7 @@ test("validated source to Zotero attachment, pause/resume and cache reuse", asyn
     getField: (field: string) =>
       field === "title" ? "Beam mechanics in layered elastic media" : "",
     isAttachment: () => false,
+    isPDFAttachment: () => false,
     isRegularItem: () => true,
     isEditable: () => true,
     getAttachments: () => (items.has(20) ? [10, 20] : [10]),
@@ -749,6 +750,7 @@ test("validated source to Zotero attachment, pause/resume and cache reuse", asyn
           await copyFile(input.file, outputPath);
           const item = {
             id: 20,
+            isPDFAttachment: () => false,
             parentItemID: input.parentItemID,
             attachmentLinkMode: 0,
             attachmentContentType: "text/html",
@@ -908,7 +910,8 @@ test("validated source to Zotero attachment, pause/resume and cache reuse", asyn
           lines.push(text);
           return this;
         }
-        show() {
+        show(closeTime: number) {
+          assert.equal(closeTime, -1);
           return this;
         }
         changeLine({ idx, text }: { idx: number; text: string }) {
@@ -926,15 +929,25 @@ test("validated source to Zotero attachment, pause/resume and cache reuse", asyn
     const commands = registeredMenu?.menus[0].menus;
     assert.ok(commands);
     const selection = {
-      items: [pdf],
+      items: [parent],
     } as unknown as _ZoteroTypes.MenuManager.LibraryMenuContext;
+    items.set(99, {
+      ...pdf,
+      id: 99,
+      key: "OTHERPDF",
+      getDisplayTitle: () => "Unparsed PDF",
+    });
+    parent.getAttachments = () => [10, 20, 99];
     commands[0].onCommand?.(new Event("command"), selection);
+    for (let attempt = 0; !heading && attempt < 100; attempt++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
     assert.match(heading, /fulltext-start · 1\/1$/u);
     assert.equal(lines[0], pdf.getDisplayTitle());
     commands[1].onCommand?.(new Event("command"), selection);
     assert.match(lines[1], /fulltext-paused$/u);
     assert.equal(popupClosed, false);
     await closed;
+    parent.getAttachments = () => [10, 20];
     assert.match(lines[1], /fulltext-paused$/u);
     assert.equal(requests, count);
 
