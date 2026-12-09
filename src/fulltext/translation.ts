@@ -83,27 +83,42 @@ export async function translateFulltextUnits(options: {
     while (nextBatch < batches.length) {
       jobSignal.throwIfAborted();
       const batch = batches[nextBatch++];
-      const json = JSON.stringify(batch.map(({ id, text }) => ({ id, text })));
-      const output = await send(
+      await translateBatch(batch);
+    }
+  }
+  async function translateBatch(batch: TranslationUnit[]): Promise<void> {
+    const json = JSON.stringify(batch.map(({ id, text }) => ({ id, text })));
+    let output: string;
+    try {
+      output = await send(
         'Return only a JSON array of objects with exactly the input ids and translated "text" values. Input:\n' +
           json,
         model,
         jobSignal,
         request,
       );
-      const translated = decodeBatch(batch, output);
-      if (translated.size) await checkpointResults(translated);
-      for (const unit of batch) {
-        if (translated.has(unit.id)) continue;
-        let reply: string;
-        try {
-          reply = await translateSingle(unit, model, jobSignal, request);
-        } catch (error) {
-          if (!(error instanceof TranslationValidationError)) throw error;
-          continue;
-        }
-        await checkpointResults(new Map([[unit.id, reply]]));
+    } catch (error) {
+      if (jobSignal.aborted || !isOutputTruncated(error)) throw error;
+      if (batch.length > 1) {
+        const middle = Math.ceil(batch.length / 2);
+        await translateBatch(batch.slice(0, middle));
+        await translateBatch(batch.slice(middle));
+        return;
       }
+      output = "";
+    }
+    const translated = decodeBatch(batch, output);
+    if (translated.size) await checkpointResults(translated);
+    for (const unit of batch) {
+      if (translated.has(unit.id)) continue;
+      let reply: string;
+      try {
+        reply = await translateSingle(unit, model, jobSignal, request);
+      } catch (error) {
+        if (!(error instanceof TranslationValidationError)) throw error;
+        continue;
+      }
+      await checkpointResults(new Map([[unit.id, reply]]));
     }
   }
   try {
@@ -158,9 +173,18 @@ async function translateSingle(
         input
       : "Return only the translated text for this single input string.\n" +
         JSON.stringify(input);
-    const output = (
-      await send(prompt, model, signal, request, asciiMarkers)
-    ).trim();
+    let output: string;
+    try {
+      output = (
+        await send(prompt, model, signal, request, asciiMarkers)
+      ).trim();
+    } catch (error) {
+      if (signal.aborted || !isOutputTruncated(error)) throw error;
+      failure = new TranslationValidationError("模型输出被截断", {
+        cause: error,
+      });
+      continue;
+    }
     const reply = asciiMarkers ? output.replace(ascii, "⟦PT:$1⟧") : output;
     try {
       restoreTranslation(unit, reply);
@@ -174,13 +198,25 @@ async function translateSingle(
     try {
       return await translateAroundMarkers(unit, model, signal, request);
     } catch (error) {
-      if (!(error instanceof TranslationValidationError)) throw error;
+      if (signal.aborted) throw error;
+      if (isOutputTruncated(error)) {
+        failure = new TranslationValidationError("模型输出被截断", {
+          cause: error,
+        });
+      } else if (!(error instanceof TranslationValidationError)) throw error;
     }
   }
   const reason = failure instanceof Error ? failure.message : String(failure);
   throw new TranslationValidationError(
     "段落 " + unit.id + "：" + reason + "。重新运行可从已完成段落继续",
     { cause: failure },
+  );
+}
+
+function isOutputTruncated(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.message.startsWith("API response did not complete normally (length)")
   );
 }
 
@@ -192,6 +228,11 @@ async function translateAroundMarkers(
 ): Promise<string> {
   // Keep literals out of the model input when it cannot reliably copy markers.
   const pieces = unit.text.split(/(⟦PT:\d+⟧)/gu);
+  const fragments = pieces.filter(
+    (piece, index) => index % 2 === 0 && /[a-z]{2}|\p{Script=Han}/u.test(piece),
+  );
+  if (fragments.length > 12)
+    throw new TranslationValidationError("段落包含过多需要分别翻译的片段");
   for (let index = 0; index < pieces.length; index += 2) {
     const piece = pieces[index];
     if (!/[a-z]{2}|\p{Script=Han}/u.test(piece)) continue;

@@ -30,11 +30,77 @@ import { registerFulltextUI, unregisterFulltextUI } from "../src/fulltext/ui";
 import { resolveFulltextFigures } from "../src/fulltext/assets";
 import { translateFulltextUnits } from "../src/fulltext/translation";
 import { appendFulltextReadingModes } from "../src/fulltext/readingModes";
+import { showProgressWindow } from "../src/fulltext/progressWindow";
 import { setModelProviderConfiguration } from "../src/models/providers";
 import type { RuntimeModel } from "../src/models/runtime";
 
 const sourceKey = "PDFKEY12";
 const parentKey = "PARENT12";
+
+test("progress popup stays open while translating or hovered and closes after leaving", async () => {
+  const dom = new JSDOM("");
+  const oldServices = (globalThis as any).Services;
+  const oldZotero = (globalThis as any).Zotero;
+  let observer: { observe(subject: unknown, topic: string): void } | undefined;
+  let closed = false;
+  let resized = 0;
+  let tiled = 0;
+  dom.window.sizeToContent = () => {
+    resized++;
+  };
+  (globalThis as any).Zotero = {
+    ProgressWindowSet: {
+      tile() {
+        tiled++;
+      },
+    },
+  };
+  (globalThis as any).Services = {
+    ww: {
+      registerNotification(value: typeof observer) {
+        observer = value;
+      },
+      unregisterNotification() {
+        observer = undefined;
+      },
+    },
+  };
+  try {
+    const popup = {
+      show(delay: number) {
+        assert.equal(delay, -1);
+        observer?.observe(dom.window, "domwindowopened");
+      },
+      close() {
+        closed = true;
+      },
+    };
+    const { closeLater, resize } = showProgressWindow(popup as never);
+    resize();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(resized, 1);
+    assert.equal(tiled, 1);
+    assert.equal(closed, false);
+    dom.window.dispatchEvent(new dom.window.MouseEvent("mouseover"));
+    closeLater(30);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(closed, false);
+    dom.window.dispatchEvent(
+      new dom.window.MouseEvent("mouseout", {
+        relatedTarget: dom.window.document.body,
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(closed, false);
+    dom.window.dispatchEvent(new dom.window.MouseEvent("mouseout"));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(closed, true);
+  } finally {
+    (globalThis as any).Services = oldServices;
+    (globalThis as any).Zotero = oldZotero;
+    dom.window.close();
+  }
+});
 const sample = [
   "# Beam mechanics",
   "",
@@ -196,6 +262,118 @@ test("preserves standalone model names and math labels while translating descrip
   assert.match(html, /<p>\(a\) HyperPINN<\/p>/u);
   assert.match(html, /<p>\(c\) ν = 0\.001<\/p>/u);
   assert.match(html, /<h2>A\.4 HyperPINN<\/h2>/u);
+});
+
+test("keeps subfigure model identifiers intact without skipping ordinary captions", () => {
+  const source = [
+    "(b) YOLOv8-S",
+    "(d) YOLOv11-M\n(e) YOLOv12-S",
+    "(1) CNN-X",
+    "(a) Accuracy",
+    "(b) Small PINN baseline",
+  ].join("\n\n");
+  const document = parseFulltext(source);
+  assert.deepEqual(
+    document.units.map((unit) => unit.text),
+    ["(a) Accuracy", "(b) Small PINN baseline"],
+  );
+  const html = renderFulltext(
+    document,
+    new Map(document.units.map((unit) => [unit.id, "中文"])),
+    { title: "Test", model: "Test", assets: new Map() },
+  );
+  assert.match(html, /\(b\) YOLOv8-S/u);
+  assert.match(html, /\(d\) YOLOv11-M/u);
+});
+
+test("cleans dense misplaced subscript tags from words while retaining scientific subscripts", () => {
+  const corrupted = Array(10).fill("sensin<sub>g</sub>").join(" ");
+  const [unit] = parseFulltext(corrupted + " and H<sub>2</sub>O.").units;
+  assert.match(unit.text, /sensing/u);
+  assert.equal(
+    unit.protectedParts.filter((part) => part === "<sub>").length,
+    1,
+  );
+  const markers = unit.protectedParts
+    .map((_part, index) => "⟦PT:" + index + "⟧")
+    .join(" ");
+  assert.match(
+    restoreTranslation(unit, "中文 " + markers),
+    /<sub>\s*2\s*<\/sub>/u,
+  );
+});
+
+test("bounds marker fragment fallback when there are many protected spans", async () => {
+  const unit = {
+    id: "many",
+    text: Array.from(
+      { length: 15 },
+      (_, index) => "word ⟦PT:" + index + "⟧",
+    ).join(" "),
+    protectedParts: Array.from({ length: 15 }, (_, index) => String(index)),
+  };
+  let calls = 0;
+  const result = await translateFulltextUnits({
+    units: [unit],
+    checkpoint: {},
+    model: {} as RuntimeModel,
+    signal: new AbortController().signal,
+    progress() {},
+    async save() {},
+    async request() {
+      calls++;
+      return { text: "中文", webSearchCalls: 0, urlCitations: [] };
+    },
+  });
+  assert.equal(result.size, 0);
+  assert.equal(calls, 3);
+});
+
+test("splits truncated batches and skips only persistently truncated units", async () => {
+  const units = parseFulltext(
+    Array.from({ length: 6 }, (_, index) => "Paragraph " + index + ".").join(
+      "\n\n",
+    ),
+  ).units;
+  const seenBatchSizes: number[] = [];
+  let saves = 0;
+  const truncation = () =>
+    new Error(
+      "API response did not complete normally (length) / 输出被截断、过滤或未正常结束",
+    );
+  const results = await translateFulltextUnits({
+    units,
+    checkpoint: {},
+    model: {} as RuntimeModel,
+    signal: new AbortController().signal,
+    progress() {},
+    async save() {
+      saves++;
+    },
+    async request({ prompt }) {
+      if (prompt.startsWith("Return only a JSON array")) {
+        const batch = JSON.parse(prompt.slice(prompt.indexOf("\n") + 1));
+        seenBatchSizes.push(batch.length);
+        if (batch.length > 1 || batch[0].id === units[0].id) throw truncation();
+        return {
+          text: JSON.stringify(
+            batch.map(({ id, text }: { id: string; text: string }) => ({
+              id,
+              text: simulatedTranslation(text),
+            })),
+          ),
+          webSearchCalls: 0,
+          urlCitations: [],
+        };
+      }
+      throw truncation();
+    },
+  });
+  assert.ok(seenBatchSizes.includes(6));
+  assert.ok(seenBatchSizes.includes(3));
+  assert.equal(results.has(units[0].id), false);
+  assert.equal(results.size, 5);
+  assert.equal(saves, 5);
 });
 
 test("switches the reading mode from the Zotero toolbar", () => {

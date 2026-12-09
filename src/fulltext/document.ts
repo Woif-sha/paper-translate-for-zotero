@@ -185,6 +185,16 @@ function isTechnicalLabel(source: string, unprotected: string): boolean {
 function createUnits(value: string, id: string): TranslationUnit[] {
   if (value.includes("⟦PT:"))
     throw new Error("源 Markdown 包含保留的全文翻译标记");
+  const lines = value.trim().split(/\r?\n/u);
+  if (
+    lines.every((line) => {
+      const label = /^\([a-z0-9]+\)\s+([a-z][a-z0-9._+/-]*)$/iu.exec(
+        line.trim(),
+      );
+      return !!label && (/[0-9]/u.test(label[1]) || /[A-Z]{2}/u.test(label[1]));
+    })
+  )
+    return [];
   const protectedParts: string[] = [];
   const masked = value.replace(literals, (part) =>
     marker(protectedParts.push(part) - 1),
@@ -211,6 +221,30 @@ function createUnits(value: string, id: string): TranslationUnit[] {
   }
   if (current.trim()) chunks.push(current);
   return chunks.map((text, index) => {
+    // Some MinerU outputs wrap letters inside ordinary words in sub/sup tags.
+    // Keep chunk boundaries stable so unaffected checkpoints remain reusable.
+    const tags = [...text.matchAll(markerPattern)].filter((match) =>
+      /^<(?:sub|sup)>$/iu.test(protectedParts[Number(match[1])]),
+    );
+    if (tags.length >= 8) {
+      text = text.replace(
+        /⟦PT:(\d+)⟧([a-z]{1,3})⟦PT:(\d+)⟧/giu,
+        (match, opening, content, closing, offset, whole: string) => {
+          const openTag = protectedParts[Number(opening)]?.toLowerCase();
+          const closeTag = protectedParts[Number(closing)]?.toLowerCase();
+          if (
+            (openTag !== "<sub>" && openTag !== "<sup>") ||
+            closeTag !== openTag.replace("<", "</")
+          )
+            return match;
+          const before = whole.slice(0, offset);
+          const after = whole.slice(offset + match.length);
+          return /[a-z]{2}$/iu.test(before) || /^[a-z]{2}/iu.test(after)
+            ? content
+            : match;
+        },
+      );
+    }
     const parts: string[] = [];
     const local = text.replace(markerPattern, (_match, digit) =>
       marker(parts.push(protectedParts[Number(digit)]) - 1),

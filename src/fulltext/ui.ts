@@ -10,14 +10,18 @@ import {
 } from "./job";
 import { createFulltextToolbarIcon } from "./toolbarIcon";
 import { appendFulltextReadingModes } from "./readingModes";
+import { showProgressWindow } from "./progressWindow";
 
 const menuId = config.addonRef + "-fulltext";
-const confirmationDurationMs = 2000;
+const confirmationDurationMs = 2500;
+const errorDurationMs = 10000;
 let registered = false;
 const queuedPdfs = new Map<number, Zotero.Item>();
 let processedPdfs = 0;
 let drainingQueue = false;
 let activeProgress: InstanceType<typeof ztoolkit.ProgressWindow> | undefined;
+let closeActiveProgress: ((delay: number) => void) | undefined;
+let resizeActiveProgress: (() => void) | undefined;
 let queueNotice: InstanceType<typeof ztoolkit.ProgressWindow> | undefined;
 
 export function registerFulltextUI(): void {
@@ -91,6 +95,8 @@ export async function unregisterFulltextUI(): Promise<void> {
   queueNotice = undefined;
   const popup = activeProgress;
   activeProgress = undefined;
+  closeActiveProgress = undefined;
+  resizeActiveProgress = undefined;
   popup?.close();
   await stopFulltext();
 }
@@ -136,19 +142,15 @@ function queueProgressHeading(): string {
 }
 
 function showQueueNotice(count: number): void {
-  queueNotice?.close();
-  const popup = new ztoolkit.ProgressWindow(getString("fulltext-start"))
-    .createLine({
-      text: getString("fulltext-queued", { args: { count } }),
-      progress: 100,
-    })
-    .show(-1);
+  const popup = new ztoolkit.ProgressWindow(
+    getString("fulltext-start"),
+  ).createLine({
+    text: getString("fulltext-queued", { args: { count } }),
+    progress: 100,
+  });
+  const { closeLater } = showProgressWindow(popup);
   queueNotice = popup;
-  setTimeout(() => {
-    if (queueNotice !== popup) return;
-    queueNotice = undefined;
-    popup.close();
-  }, confirmationDurationMs);
+  closeLater(confirmationDurationMs);
 }
 
 function pauseTranslation(): void {
@@ -157,14 +159,19 @@ function pauseTranslation(): void {
   processedPdfs = 0;
   pauseFulltext();
   const popup = activeProgress;
+  const closeLater = closeActiveProgress;
+  const resize = resizeActiveProgress;
   if (!popup) return;
   activeProgress = undefined;
+  closeActiveProgress = undefined;
+  resizeActiveProgress = undefined;
   popup.changeLine({
     idx: 1,
     text: getString("fulltext-paused"),
     progress: 100,
   });
-  setTimeout(() => popup.close(), confirmationDurationMs);
+  resize?.();
+  closeLater?.(confirmationDurationMs);
 }
 
 function resolvePdf(item: Zotero.Item): Zotero.Item | Promise<Zotero.Item> {
@@ -237,9 +244,11 @@ async function openFulltext(pdf: Zotero.Item): Promise<boolean> {
     closeOtherProgressWindows: false,
   })
     .createLine({ text: pdf.getDisplayTitle(), progress: 100 })
-    .createLine({ text: getString("fulltext-source"), progress: 0 })
-    .show(-1);
+    .createLine({ text: getString("fulltext-source"), progress: 0 });
+  const { closeLater, resize } = showProgressWindow(popup);
   activeProgress = popup;
+  closeActiveProgress = closeLater;
+  resizeActiveProgress = resize;
   let missing = 0;
   try {
     await startFulltext(pdf.id, ({ phase, done, total }) => {
@@ -258,6 +267,7 @@ async function openFulltext(pdf: Zotero.Item): Promise<boolean> {
         text,
         progress: total ? (100 * (done ?? 0)) / total : undefined,
       });
+      resize();
     });
     if (activeProgress !== popup) return false;
     if (missing) {
@@ -267,16 +277,18 @@ async function openFulltext(pdf: Zotero.Item): Promise<boolean> {
         text: getString("fulltext-partial", { args: { count: missing } }),
         progress: 100,
       });
-      setTimeout(() => popup.close(), confirmationDurationMs);
+      resize();
+      closeLater(errorDurationMs);
     } else if (queuedPdfs.size === 1) {
       popup.changeLine({
         idx: 1,
         text: getString("fulltext-complete"),
         progress: 100,
       });
-      setTimeout(() => popup.close(), confirmationDurationMs);
+      resize();
+      closeLater(confirmationDurationMs);
     } else {
-      popup.close();
+      closeLater(confirmationDurationMs);
     }
   } catch (error) {
     if (activeProgress !== popup) return false;
@@ -286,9 +298,14 @@ async function openFulltext(pdf: Zotero.Item): Promise<boolean> {
       text: modelErrorMessage(error),
       progress: 100,
     });
-    setTimeout(() => popup.close(), confirmationDurationMs);
+    resize();
+    closeLater(errorDurationMs);
   } finally {
-    if (activeProgress === popup) activeProgress = undefined;
+    if (activeProgress === popup) {
+      activeProgress = undefined;
+      closeActiveProgress = undefined;
+      resizeActiveProgress = undefined;
+    }
   }
   return true;
 }
