@@ -8,6 +8,8 @@ declare namespace _ZoteroTypes {
   interface Prefs {
     PluginPrefsMap: {
       "enableAuto": boolean;
+      "fulltext.concurrency": number;
+      "fulltext.qps": number;
       "translateSource": string;
       "sourceLanguage": string;
       "targetLanguage": string;

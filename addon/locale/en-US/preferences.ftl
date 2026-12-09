@@ -1,4 +1,7 @@
 pref-translation = Translation
+pref-fulltext = Full-text translation
+pref-fulltext-qps = Maximum QPS (requests started per second, 1–100)
+pref-fulltext-concurrency = Maximum concurrency (simultaneous requests, 0 = follow QPS)
 pref-enable-auto =
     .label = Automatically translate Reader selections
 pref-source-language = Source language code (automatic detection remains available)

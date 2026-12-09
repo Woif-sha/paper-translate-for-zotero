@@ -1,4 +1,7 @@
 pref-translation = 翻译
+pref-fulltext = 全文翻译
+pref-fulltext-qps = 最大 QPS（每秒发起的请求数，1–100）
+pref-fulltext-concurrency = 最大并发数（同时进行的请求数，0 = 跟随 QPS）
 pref-enable-auto =
     .label = 自动翻译 Reader 选区
 pref-source-language = 源语言代码（仍可使用自动检测）

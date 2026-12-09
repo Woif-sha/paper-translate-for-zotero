@@ -3,7 +3,10 @@ import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { readFile } from "node:fs/promises";
 import { JSDOM } from "jsdom";
-import { registerPrefsScripts } from "../src/modules/preferenceWindow";
+import {
+  registerPrefsScripts,
+  unregisterPrefsWindow,
+} from "../src/modules/preferenceWindow";
 import { createModelSelectionActions } from "../src/models/selection";
 import {
   getModelProviderConfiguration,
@@ -70,6 +73,57 @@ async function setup() {
   });
   return { template, actions };
 }
+
+test("full-text settings follow target language and have translations in preference resources", async () => {
+  const { template, actions } = await setup();
+  const dom = new JSDOM(template);
+  try {
+    const selectors = [
+      "#papertranslateforzotero-targetLanguage",
+      '[data-l10n-id="pref-fulltext"]',
+      '[data-l10n-id="pref-fulltext-qps"]',
+      "#papertranslateforzotero-fulltextQps",
+      '[data-l10n-id="pref-fulltext-concurrency"]',
+      "#papertranslateforzotero-fulltextConcurrency",
+    ];
+    const elements = selectors.map((selector) => {
+      const element = dom.window.document.querySelector(selector);
+      assert.ok(element);
+      return element;
+    });
+    for (let index = 1; index < elements.length; index++) {
+      assert.ok(
+        elements[index - 1].compareDocumentPosition(elements[index]) & 4,
+      );
+    }
+    registerPrefsScripts(dom.window as unknown as Window, actions);
+    for (const selector of [
+      "#papertranslateforzotero-fulltextQps",
+      "#papertranslateforzotero-fulltextConcurrency",
+    ]) {
+      const input =
+        dom.window.document.querySelector<HTMLInputElement>(selector)!;
+      assert.equal(input.value, "5");
+      assert.equal(input.style.textAlign, "left");
+    }
+    for (const locale of ["zh-CN", "en-US"]) {
+      const resource = await readFile(
+        new URL(`../addon/locale/${locale}/preferences.ftl`, import.meta.url),
+        "utf8",
+      );
+      for (const key of [
+        "pref-fulltext",
+        "pref-fulltext-qps",
+        "pref-fulltext-concurrency",
+      ]) {
+        assert.match(resource, new RegExp("^" + key + " = .+", "mu"));
+      }
+    }
+  } finally {
+    unregisterPrefsWindow();
+    dom.window.close();
+  }
+});
 
 for (const field of ["api-key", "api-base", "model"] as const) {
   for (const outcome of ["success", "failure"] as const) {
@@ -1066,5 +1120,87 @@ test("the editor's own synchronous save notifications preserve auth and preset c
   } finally {
     dom.window.dispatchEvent(new dom.window.Event("unload"));
     dom.window.close();
+  }
+});
+
+test("card actions commit only their provider and keep other drafts across reopening", async () => {
+  const { template, actions } = await setup();
+  const saved = getModelProviderConfiguration();
+  saved.providers.push({
+    ...saved.providers[0],
+    id: "second-provider",
+    name: "Second provider",
+    models: [{ id: "second-model", model: "second-model", effort: "" }],
+  });
+  setModelProviderConfiguration(saved.providers, saved.activeModelId);
+  let dom = new JSDOM(template);
+  const register = () =>
+    registerPrefsScripts(dom.window as unknown as Window, actions);
+  const close = () => {
+    dom.window.dispatchEvent(new dom.window.Event("unload"));
+    dom.window.close();
+  };
+  const card = (index: number) =>
+    dom.window.document.querySelectorAll(".pt-provider-card")[index];
+  const click = (index: number, selector: string) =>
+    (card(index).querySelector(selector) as HTMLButtonElement).click();
+  const field = (index: number, key: string) =>
+    card(index).querySelector(
+      '[aria-label="pref-provider-' + key + '"]',
+    ) as HTMLInputElement;
+  const edit = (index: number, key: string, value: string) => {
+    const input = field(index, key);
+    input.value = value;
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  };
+  try {
+    register();
+    (
+      dom.window.document.getElementById(
+        "papertranslateforzotero-add-provider",
+      ) as HTMLButtonElement
+    ).click();
+    edit(0, "api-key", "");
+    click(0, ".pt-save-button");
+    assert.match(
+      card(0).querySelector(".pt-provider-status")!.textContent!,
+      /API Key/u,
+    );
+
+    edit(1, "name", "Updated second provider");
+    click(1, ".pt-save-button");
+    const afterSave = getModelProviderConfiguration();
+    assert.equal(afterSave.providers.length, 2);
+    assert.equal(afterSave.providers[0].apiKey, "fake-saved-key");
+    assert.equal(afterSave.providers[1].name, "Updated second provider");
+    assert.equal(afterSave.activeModelId, "m");
+    assert.equal(
+      card(1).querySelector(".pt-provider-status")!.textContent,
+      "pref-provider-saved",
+    );
+
+    close();
+    dom = new JSDOM(template);
+    register();
+    assert.equal(field(0, "api-key").value, "");
+    assert.ok(card(2), "unfinished new provider should remain a draft");
+
+    const use = [...card(1).querySelectorAll("button")].find(
+      (button) => button.textContent === "pref-provider-use",
+    );
+    assert.ok(use);
+    use.click();
+    assert.equal(getModelProviderConfiguration().activeModelId, "second-model");
+    click(0, ".pt-danger-button");
+    assert.deepEqual(
+      getModelProviderConfiguration().providers.map((provider) => provider.id),
+      ["second-provider"],
+    );
+    assert.ok(
+      card(1),
+      "deleting a saved provider should preserve other drafts",
+    );
+  } finally {
+    close();
   }
 });

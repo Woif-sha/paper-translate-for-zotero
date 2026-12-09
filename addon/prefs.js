@@ -1,4 +1,6 @@
 pref("__prefsPrefix__.enableAuto", true);
+pref("__prefsPrefix__.fulltext.concurrency", 5);
+pref("__prefsPrefix__.fulltext.qps", 5);
 pref("__prefsPrefix__.translateSource", "paper-context");
 pref("__prefsPrefix__.sourceLanguage", "en-US");
 pref("__prefsPrefix__.targetLanguage", "zh-CN");

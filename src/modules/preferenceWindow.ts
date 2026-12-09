@@ -130,6 +130,7 @@ export function registerPrefsScripts(
     }
   };
   bindSourceLanguage(doc);
+  bindFulltextConcurrency(doc);
   bindPreferenceTabs(doc, view.tab, (tab) => {
     view.tab = tab;
     memory.tab = tab;
@@ -245,6 +246,33 @@ type ProviderCardRenderParams = {
   onDraftsChanged(providers: ModelProviderGroup[]): void;
   onSaved(savedProviderId?: string): void;
 };
+
+function updateSavedProvider(
+  params: ProviderCardRenderParams,
+  providerId: string,
+  draft?: ModelProviderGroup,
+  selectedModelId?: string,
+): void {
+  const stored = getModelProviderConfiguration();
+  const providers = stored.providers.filter(
+    (provider) => provider.id !== providerId,
+  );
+  if (draft) {
+    const index = stored.providers.findIndex(
+      (provider) => provider.id === providerId,
+    );
+    providers.splice(index === -1 ? providers.length : index, 0, draft);
+  }
+  params.memory.save(
+    providerId,
+    () =>
+      params.modelSelection.saveModelProviderConfiguration(
+        providers,
+        selectedModelId ?? stored.activeModelId,
+        providerId,
+      ).providers,
+  );
+}
 
 function renderProviderCards(params: ProviderCardRenderParams): void {
   const root = requiredElement<HTMLElement>(
@@ -446,14 +474,7 @@ function createProviderCard(
   save.classList.add("pt-save-button");
   save.addEventListener("click", () => {
     try {
-      const stored = getModelProviderConfiguration();
-      params.memory.save(
-        () =>
-          params.modelSelection.saveModelProviderConfiguration(
-            params.drafts,
-            stored.activeModelId,
-          ).providers,
-      );
+      updateSavedProvider(params, provider.id, provider);
       params.onSaved(provider.id);
     } catch (error) {
       showCardStatus(card, String(error), true);
@@ -479,13 +500,7 @@ function createProviderCard(
       const next = params.drafts.filter((entry) => entry.id !== provider.id);
       const stored = getModelProviderConfiguration();
       if (stored.providers.some((entry) => entry.id === provider.id)) {
-        params.memory.save(
-          () =>
-            params.modelSelection.saveModelProviderConfiguration(
-              next,
-              stored.activeModelId,
-            ).providers,
-        );
+        updateSavedProvider(params, provider.id);
         params.openProviderIds.delete(provider.id);
         params.onViewChanged();
         params.onSaved();
@@ -742,15 +757,7 @@ function createModelRow(
   select.disabled = model.id === params.activeModelId;
   select.addEventListener("click", () => {
     try {
-      const stored = getModelProviderConfiguration();
-      params.memory.save(
-        () =>
-          params.modelSelection.saveModelProviderConfiguration(
-            params.drafts,
-            stored.activeModelId,
-          ).providers,
-      );
-      params.modelSelection.switchActiveModel(model.id);
+      updateSavedProvider(params, provider.id, provider, model.id);
       params.onSaved();
     } catch (error) {
       showCardStatus(card, String(error), true);
@@ -897,6 +904,47 @@ async function testDraftModel(
       button.disabled = false;
     }
   }
+}
+
+function bindFulltextConcurrency(doc: Document): void {
+  const qpsField = requiredElement<HTMLInputElement>(
+    doc,
+    `${config.addonRef}-fulltextQps`,
+  );
+  const qps = Number(getPref("fulltext.qps"));
+  qpsField.value = String(
+    Number.isInteger(qps) && qps >= 1 && qps <= 100 ? qps : 5,
+  );
+  qpsField.addEventListener("change", () => {
+    const value = qpsField.valueAsNumber;
+    if (!Number.isInteger(value) || value < 1 || value > 100) {
+      const saved = Number(getPref("fulltext.qps"));
+      qpsField.value = String(
+        Number.isInteger(saved) && saved >= 1 && saved <= 100 ? saved : 5,
+      );
+      return;
+    }
+    setPref("fulltext.qps", value);
+  });
+  const field = requiredElement<HTMLInputElement>(
+    doc,
+    `${config.addonRef}-fulltextConcurrency`,
+  );
+  const stored = Number(getPref("fulltext.concurrency"));
+  field.value = String(
+    Number.isInteger(stored) && stored >= 0 && stored <= 100 ? stored : 5,
+  );
+  field.addEventListener("change", () => {
+    const value = field.valueAsNumber;
+    if (!Number.isInteger(value) || value < 0 || value > 100) {
+      const saved = Number(getPref("fulltext.concurrency"));
+      field.value = String(
+        Number.isInteger(saved) && saved >= 0 && saved <= 100 ? saved : 5,
+      );
+      return;
+    }
+    setPref("fulltext.concurrency", value);
+  });
 }
 
 function bindSourceLanguage(doc: Document): void {
